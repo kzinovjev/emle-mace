@@ -87,3 +87,11 @@ emle-mace-eval \
     --output results.json \
     ...  # all standard mace_eval_configs arguments are accepted
 ```
+
+### Export for Symmetrix
+
+`emle-mace-extract-symmetrix -m model.model -o model.json` writes the model in the JSON
+format of [Symmetrix](https://github.com/wcwitt/symmetrix) (which must be installed): the
+keys of a standard MACE, whose readouts give the energy, and all the readouts under
+`"emle"`. Pass the file as `mace_model` to emle-engine's `MACEEMLEJoint` to evaluate the
+model with Symmetrix's CUDA kernels.
