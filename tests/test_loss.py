@@ -170,7 +170,11 @@ def _make_mg_batch(mg_valence_width=0.5):
 
 
 def test_polarizability_gate_ignores_empty_valence_shell():
-    """An atom with reference q_val ~ 0 (Mg2+) must not switch off the alpha loss."""
+    """An atom with reference q_val ~ 0 (Mg2+) must not switch off the alpha loss.
+
+    The batch holds a single structure, so a structure that fails the gate is left
+    out and the loss is 0.
+    """
     batch = _make_mg_batch()
     pred = _make_pred(batch)
     r, c = torch.triu_indices(3, 3)
@@ -181,13 +185,13 @@ def test_polarizability_gate_ignores_empty_valence_shell():
     # The gate still fires for an atom whose reference q_val is physical (O here).
     pred["charges"] = pred["charges"].clone()
     pred["charges"][1] = pred["core_charges"][1]
-    assert mean_squared_error_emle_polarizability(batch, pred) == loss_zero_alpha
+    assert mean_squared_error_emle_polarizability(batch, pred) == 0.0
 
     # A positive q_val fires the gate on any atom, exempt ones included (Mg here).
     pred = _make_pred(batch)
     pred["charges"] = pred["charges"].clone()
     pred["charges"][0] = pred["core_charges"][0] + 0.1
-    assert mean_squared_error_emle_polarizability(batch, pred) == loss_zero_alpha
+    assert mean_squared_error_emle_polarizability(batch, pred) == 0.0
 
 
 def test_valence_width_loss_skips_empty_valence_shell():

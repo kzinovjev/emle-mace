@@ -185,27 +185,62 @@ def mean_squared_error_emle_polarizability(
     ref: Batch, pred: TensorDict, ddp: Optional[bool] = None
 ) -> torch.Tensor:
     alpha_ref = ref["polarizability"]
+    num_graphs = alpha_ref.shape[0]
 
+    valence_widths = pred["valence_widths"]
     valence_charges = pred["charges"] - pred["core_charges"]
     # Atoms whose reference q_val is already above -0.5 (e.g. Mg2+) are exempt from that check.
     checked = (ref["charges"] - ref["core_charges"]) < -0.5
 
-    if (
-        torch.min(pred["valence_widths"]) < 0.3
-        or torch.max(pred["valence_widths"]) > 1
-        or torch.max(valence_charges) > 0
-        or (valence_charges[checked] > -0.5).any()
-    ):
-        alpha_pred = torch.zeros_like(alpha_ref)
-    else:
-        alpha_pred = compute_molecular_polarizabilities(ref, pred)
+    # Per-atom sanity check of the predicted MBIS properties feeding the Thole model.
+    bad_atom = (
+        (valence_widths < 0.3)
+        | (valence_widths > 1)
+        | (valence_charges > 0)
+        | (checked & (valence_charges > -0.5))
+    )
+    # A structure is excluded only if one of its own atoms fails; the other structures
+    # in the batch are unaffected (each molecule is its own block in the Thole model).
+    bad_graph = torch.zeros(num_graphs, dtype=torch.bool, device=alpha_ref.device)
+    bad_graph = bad_graph.index_put((ref.batch,), bad_atom, accumulate=True)
+    valid_graph = ~bad_graph
+
+    # Atoms of excluded structures get their (finite, detached) reference values, so
+    # the Thole solve cannot produce NaN/inf there and they receive no gradient.
+    excluded_atom = bad_graph[ref.batch]
+    pred_safe = dict(pred)
+    pred_safe["valence_widths"] = torch.where(
+        excluded_atom, ref["valence_widths"].detach(), valence_widths
+    )
+    pred_safe["charges"] = torch.where(
+        excluded_atom,
+        (ref["charges"] - ref["core_charges"] + pred["core_charges"]).detach(),
+        pred["charges"],
+    )
+    alpha_pred = compute_molecular_polarizabilities(ref, pred_safe)
 
     triu_row, triu_col = torch.triu_indices(3, 3, offset=0)
     alpha_ref_triu = alpha_ref[:, triu_row, triu_col]
     alpha_pred_triu = alpha_pred[:, triu_row, triu_col]
 
     raw_loss = torch.square(alpha_ref_triu - alpha_pred_triu)
-    return _reduce_loss(raw_loss, ddp)
+    raw_loss = torch.where(valid_graph.unsqueeze(-1), raw_loss, torch.zeros_like(raw_loss))
+    return _reduce_masked_loss(raw_loss, valid_graph, ddp)
+
+
+def _reduce_masked_loss(
+    raw_loss: torch.Tensor, valid: torch.Tensor, ddp: Optional[bool] = None
+) -> torch.Tensor:
+    """Mean of raw_loss over the valid rows only (zero if no row is valid)."""
+    if ddp is None:
+        ddp = _is_ddp_enabled()
+    total = raw_loss.sum()
+    count = valid.sum().to(raw_loss.dtype) * raw_loss.shape[-1]
+    if ddp:
+        stats = torch.stack([total, count])
+        dist.all_reduce(stats, op=dist.ReduceOp.SUM)
+        total, count = stats[0], stats[1]
+    return total / count.clamp(min=1.0)
 
 
 def mean_squared_error_k_alpha(
